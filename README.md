@@ -1,73 +1,170 @@
-# dongting-lake-turbidity
-Four Python modules extracted and reorganised from the original RF workflow. This repository contains code only: no observations, coordinates, ROI boundaries, feature tables, credentials or trained models. It is a reference framework, not a release of the complete research dataset or a one-command reproduction of published tables.
+# Remote Sensing and Machine Learning for Assessing Turbidity Dynamics in Floodplain Lakes
 
-## Modules
+### A Case Study of the Dongting Lake Region, China (2020–2025)
 
-| File | Function |
-| --- | --- |
-| `spectral_indices.py` | Nine Sentinel-2 bands and six spectral indices. |
-| `s2_features.py` | Monthly Sentinel-2 composites, point sampling and buffered DEM summaries. |
-| `aef_features.py` | Annual 64-dimensional embeddings and optional keyed table integration. |
-| `rf_model.py` | RF fitting, random split, spatial CV, independent-year evaluation and prediction. |
+**Author:** Alexander (Anpei) Zhai  
+**Institution:** School of Environment, Waipapa Taumata Rau | University of Auckland  
+**Programme:** Master of Science in Geography
 
-## Environment
+## 1. Overview
 
-Python 3.11 or later. Install `pip install -r requirements.txt`. Earth Engine extraction requires an enabled project and local authentication using `earthengine authenticate`. The RF module also runs on local feature tables without Earth Engine authentication. Do not commit authentication files. Dependencies other than scikit-learn are compatibility ranges, not a fully locked environment.
+This repository provides a Python-based framework accompanying an MSc thesis on the spatiotemporal dynamics of turbidity in 15 floodplain lakes in the Dongting Lake Region, China, from 2020 to 2025.
 
-## Feature extraction
+The framework integrates Sentinel-2 spectral features, AlphaEarth Foundations (AEF) embeddings, cyclical temporal variables and terrain information for lake turbidity estimation using random forest (RF) regression.
 
-Provide your own Earth Engine point FeatureCollection. Each point must have a unique `sample_id`. For observation matching, subset the points by their observation year and month before calling `export_month`; the CLI samples every point in the supplied asset for the specified month. The framework does not invent monitoring locations or match individual observation dates automatically.
+This release implements selected methodological components described in the thesis. It is a revised implementation rather than an archived version of the original analytical workflow. Exact reproduction of the reported numerical results has not been verified.
+
+## 2. Repository Structure
+
+| File | Description |
+|---|---|
+| `spectral_indices.py` | Spectral index calculation and feature construction |
+| `s2_features.py` | Sentinel-2 preprocessing and spectral feature extraction |
+| `aef_features.py` | Annual AEF embedding and terrain feature extraction |
+| `rf_model.py` | RF model training, validation and turbidity prediction |
+| `requirements.txt` | Python dependencies |
+
+## 3. Installation
+
+Python 3.11 or later is required. Install the dependencies using:
 
 ```bash
-python s2_features.py --project YOUR_PROJECT --points-asset YOUR_POINTS_ASSET --year 2020 --month 1
+pip install -r requirements.txt
 ```
 
-Exports are asynchronous CSV tasks written to your Google Drive, not to this repository. Monitor completion in Earth Engine. Download and combine exports yourself, then join observations by sample ID and year/month. Keep keys unique on the observation side as appropriate for the intended sampling design.
+The scikit-learn version is pinned to 1.7.2. Google Earth Engine authentication and an enabled Google Cloud project are required for satellite feature extraction.
 
-The historical settings are preserved: `COPERNICUS/S2_SR_HARMONIZED`, scene cloud percentage <80, QA60 bits 10 and 11, reflectance scaling by 10000, indices calculated per scene and then median-composited. Only an empty scene collection triggers a 14-day extension on either side and a <90 cloud threshold; a collection with no valid pixels does not trigger fallback. `n_s2_images` counts scenes before pixel masking. `window_used` records the selected window.
+```bash
+earthengine authenticate
+```
 
-Water is defined by JRC Global Surface Water v1.4 occurrence >=50. Spectral and embedding bands must all be valid at the sampled pixel; masked points are omitted. Sampling uses 10 m, which does not change the native resolution of coarser Sentinel-2 bands. AEF is sampled at the same point, not averaged over a lake or buffer. The latest available annual embedding at or before the requested year is selected within the ROI; `alphaearth_year_used` records that year. Missing annual embeddings raise an error rather than introducing zero vectors. Annual mosaics may still have local gaps.
+## 4. Satellite Feature Extraction
 
-DEM predictors are elevation, slope, aspect, local elevation-minus-neighbourhood mean and local elevation range. Neighbourhoods use a square one-pixel radius. Values are averaged within 60 m point buffers at a 30 m sampling scale; these buffers are not water-masked. Terrain follows the historical mosaic implementation; projection and local coverage should be checked when adapting it to another region.
+Feature extraction requires a user-supplied point FeatureCollection containing unique `sample_id` values. Training observations must correspond to the specified year and month. Measurement metadata should be retained separately and joined using sample identifiers, year and month.
 
-### Historical QA60 behaviour
+Example commands:
 
-This release preserves the original QA60-only mask. Missing QA60 is not filled as clear sky; masked QA60 can eliminate otherwise available optical pixels. It does not implement a separate cloud-shadow mask. Cross-year QA60 availability must be checked before new extraction, especially for the affected 2022–2024 archive interval. This framework does not claim to resolve that historical issue or guarantee valid monthly coverage. Any replacement cloud mask should be versioned and evaluated separately.
+```bash
+python s2_features.py --mode training --project YOUR_PROJECT --points-asset YOUR_ASSET --year 2020 --month 1
 
-## Spectral definitions
+python s2_features.py --mode roi --project YOUR_PROJECT --points-asset YOUR_ASSET --year 2020 --month 1
+```
 
-Reflectance is denoted by its band name; epsilon = 1e-6.
+### 4.1 Sentinel-2 Preprocessing
 
-- FAI = B8 - [B6 + (B11 - B6) * (832.8 - 740.5) / (1613.7 - 740.5)].
-- NDSSI = (B2 - B8) / (B2 + B8 + epsilon).
-- NIR/red = B8 / (B4 + epsilon).
-- NDWI uses Earth Engine `normalizedDifference([B3, B8])`, including its native masking of negative inputs.
-- Red-edge ratio = B5 / (B4 + epsilon).
-- Gitelson three-band feature = [1/(B4 + epsilon) - 1/(B5 + epsilon)] * B6.
+| Parameter | Configuration |
+|---|---|
+| Satellite product | Sentinel-2 Level-2A SR Harmonized |
+| Training scene cloud cover | <20% |
+| ROI scene cloud cover | <50% |
+| Fallback cloud cover | <80% |
+| Fallback temporal extension | ±14 days |
+| Temporal compositing | Monthly median |
+| Reflectance scaling | 0.0001 |
+| Historical water occurrence | ≥50% |
+| Training buffer radius | 60 m |
+| Spectral extraction scale | 10 m |
+| Minimum valid-water fraction | 30% |
 
-These reproduce the implemented predictors, including the study's specific FAI baseline bands. They are feature definitions, not a physical turbidity inversion. No empirical NTU conversion or clipping to an arbitrary upper limit is performed.
+Spectral indices are calculated before monthly median compositing. QA60 bits 10 and 11 are used to mask opaque and cirrus clouds where valid QA60 observations are available. Where QA60 is unavailable, cloud screening relies on scene-level filtering and temporal compositing. No additional cloud-shadow mask is applied.
 
-## Model table
+Training spectral features are averaged over valid water pixels within 60 m buffers. The valid-water fraction is calculated relative to all pixels within each buffer, including land and masked observations. ROI features are extracted at fixed sampling locations.
 
-Supply a CSV with `target_raw`, `year`, `month`, `spatial_group` and all spectral, AEF (`A00`–`A63`) and DEM columns named in the modules. Month sine/cosine features are recalculated. The complete model has 86 predictors. The code retains 2017–2023, positive targets and complete predictor records. It does not delete the later experimental target strips, rescale targets or apply sample weights. Verify the measurement units in your own source table; predictions retain that target scale.
+The fallback rule is activated only when the initial image collection is empty.
 
-`spatial_group` must be supplied by the user and must represent the intended independent spatial blocks. Groups are not inferred from row IDs. Coordinates and the original spatial group assignments are deliberately not distributed. Deduplication and station-level matching must be resolved before building the table.
+### 4.2 AlphaEarth Foundations and Terrain Features
+
+Annual AEF embeddings comprise 64 dimensions (A00–A63). Training features are averaged within 60 m buffers without applying the water mask, allowing surrounding terrestrial features to contribute to the environmental representation. ROI extraction is point-based.
+
+The most recent available embedding year not later than the requested year is used when corresponding annual data are unavailable. The actual embedding year is retained in the exported metadata.
+
+Terrain features are derived from Copernicus DEM GLO-30 using 60 m buffers at a 30 m analysis scale.
+
+Exports include the embedding year, acquisition window and number of selected Sentinel-2 scenes. Earth Engine exports are submitted as asynchronous Google Drive tasks.
+
+## 5. Predictor Variables
+
+The RF implementation incorporates 86 predictor variables.
+
+| Predictor group | Variables | Number |
+|---|---|---:|
+| Spectral bands | B2–B8, B8A, B11 | 9 |
+| Derived spectral features | FAI, NDSSI, NIR/Red, NDWI, 3BDA, B6/B4 | 6 |
+| Temporal features | Month sine and cosine | 2 |
+| AEF embeddings | A00–A63 | 64 |
+| Terrain features | Elevation, slope, aspect, TPI, roughness | 5 |
+| **Total** | | **86** |
+
+The spectral feature implementations are provided in `spectral_indices.py`. The modified FAI uses Sentinel-2 bands B6, B8 and B11. An epsilon of 10⁻⁶ is applied to selected ratio denominators. NDWI is calculated using the Earth Engine `normalizedDifference` function.
+
+TPI and roughness are calculated from local elevation neighbourhoods using a square one-pixel-radius kernel.
+
+## 6. Random Forest Modelling
+
+The modelling module requires a locally prepared CSV file containing the predictor variables, measured turbidity (`target_raw`), year, month and spatial group identifiers.
+
+Only positive turbidity observations and complete feature records from 2018 to 2023 are retained. Spatial grouping, duplicate-record handling and observation matching must be completed before model training.
+
+### 6.1 Model Configuration
+
+| Parameter | Value |
+|---|---:|
+| Number of trees | 500 |
+| Minimum samples per split | 4 |
+| Minimum samples per leaf | 2 |
+| Maximum features | 1.0 |
+| Maximum tree depth | Unrestricted |
+| Random seed | 42 |
+| Bootstrap sampling | Enabled |
+
+The response variable is log1p-transformed before model fitting. Predictions are subsequently back-transformed using Duan's smearing estimator to account for retransformation bias.
+
+In this implementation, the smearing factor is estimated from out-of-bag residuals within each training partition. Validation observations are excluded from its calculation. The final fitted model retains its corresponding smearing factor for subsequent prediction.
+
+### 6.2 Model Validation
+
+Three validation schemes are implemented:
+
+- Random 80:20 training–testing partition.
+- Spatial five-fold cross-validation using GroupKFold.
+- Independent year validation, using 2018–2022 for training and 2023 for testing, where available.
+
+Model performance is evaluated using R², RMSE and MAE. Log-scale R² is also provided as a supplementary diagnostic. Spatial cross-validation metrics are reported as arithmetic means across the five folds.
+
+Following validation, the model is refitted using all retained observations.
+
+### 6.3 Training and Prediction
 
 ```bash
 python rf_model.py train --input data/training_features.csv --output results/rf
+
 python rf_model.py predict --input data/roi_features.csv --model results/rf/rf.joblib --output results/predictions.csv
 ```
 
-The RF uses 100 trees, minimum split size 4, minimum leaf size 2, feature fraction 0.5 and seed 42. It fits log1p(target) and back-transforms predictions with expm1. Validation comprises a random 80/20 split, spatial GroupKFold(5), and a 2023 holdout trained on earlier retained years when both partitions are available. Spatial OOF metrics pool all held-out predictions; fold metrics are also exported. R2, RMSE and MAE use the original target scale; log1p R2 is reported separately. The final model is refitted to all retained records after evaluation.
+Only trusted model files should be loaded using joblib.
 
-Outputs are local prediction tables, metrics and a joblib model. Prediction excludes rows with incomplete features. Lake-level temporal aggregation, RTI construction, GeoDetector, plotting and later exclusion experiments are outside this release. Do not load joblib files from untrusted sources.
+## 7. Data Sources
 
-## Public collection identifiers
+| Dataset | Provider / Collection |
+|---|---|
+| Sentinel-2 SR Harmonized | `COPERNICUS/S2_SR_HARMONIZED` |
+| JRC Global Surface Water | `JRC/GSW1_4/GlobalSurfaceWater` |
+| AlphaEarth Foundations | `GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL` |
+| Copernicus DEM GLO-30 | `COPERNICUS/DEM/GLO30` |
 
-- Sentinel-2: `COPERNICUS/S2_SR_HARMONIZED`
-- Water occurrence: `JRC/GSW1_4/GlobalSurfaceWater`
-- AlphaEarth: `GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL`
-- DEM: `COPERNICUS/DEM/GLO30`
+Access to these datasets is governed by the terms and conditions of their respective providers.
 
-Access to these services and their terms is separate from the code. No dataset is bundled. Live Earth Engine execution requires user-supplied assets and was not exercised as part of this packaging step.
+## 8. Data and Code Availability
+
+This repository contains selected components of the research workflow rather than the complete analytical pipeline. Original in-situ observations, monitoring station coordinates, Earth Engine assets, processed datasets, research results and fitted models are not distributed.
+
+Lake-level aggregation, relative turbidity index (RTI) calculation, hotspot analysis, temporal coupling analysis, GeoDetector analysis and figure generation are outside the scope of this release.
+
+Python syntax checks and synthetic-data model tests have been conducted. Live Earth Engine extraction and reproduction of the thesis results using the original datasets have not been independently verified. Further methodological details are documented in the accompanying thesis.
+
+## 9. References and Technical Resources
+
+- [Sentinel-2 Surface Reflectance Harmonized — Google Earth Engine](https://developers.google.com/earth-engine/datasets/catalog/COPERNICUS_S2_SR_HARMONIZED)
+- [RandomForestRegressor — scikit-learn](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.RandomForestRegressor.html)
+- Duan, N. (1983). Smearing estimate: A nonparametric retransformation method. *Journal of the American Statistical Association, 78*(383), 605–610. https://doi.org/10.1080/01621459.1983.10478017
 
